@@ -87,7 +87,7 @@ async def test_poll_job_status_success(service):
     service.mock_rest_client.get.return_value = mock_response
 
     # Patch asyncio.sleep to speed up tests
-    with patch("asyncio.sleep", AsyncMock()) as mock_sleep:
+    with patch("asyncio.sleep", AsyncMock()):
         result = await service._poll_job_status(123)
         assert result is True
         # Verify it was called once on target URL
@@ -335,3 +335,68 @@ async def test_generate_audio(service):
         assert result["generated_audio"] == 555
         service.mock_rest_client.post.assert_called_once()
         mock_poll.assert_called_once_with(555, None)
+
+
+def test_workflows_executor_sanitize_headers():
+    """Verifies that WorkflowsExecutorService._sanitize_headers replaces Authorization with [REDACTED]."""
+    headers = {
+        "Authorization": "Bearer super-secret-user-token",
+        "Content-Type": "application/json",
+        "X-Request-ID": "req-123",
+    }
+    sanitized = WorkflowsExecutorService._sanitize_headers(headers)
+    assert sanitized["Authorization"] == "[REDACTED]"
+    assert sanitized["Content-Type"] == "application/json"
+    assert sanitized["X-Request-ID"] == "req-123"
+
+
+@pytest.mark.anyio
+async def test_generate_text_does_not_log_raw_authorization(service):
+    request = MagicMock()
+    request.config.temperature = 0.7
+    request.config.model = "gemini-1.5-pro"
+    request.inputs.prompt = "Hello"
+    request.inputs.input_images = None
+    request.inputs.input_videos = None
+
+    mock_chunk = MagicMock()
+    mock_chunk.text = "Response"
+    service.mock_genai_client.models.generate_content_stream.return_value = [mock_chunk]
+
+    with patch("src.workflows_executor.workflows_executor_service.logger") as mock_logger:
+        await service.generate_text(request, authorization="Bearer TOP_SECRET_EXPLOIT_TOKEN_123")
+        # Ensure no logger call logged the raw token
+        for call_args in mock_logger.info.call_args_list:
+            formatted = str(call_args)
+            assert "TOP_SECRET_EXPLOIT_TOKEN_123" not in formatted
+
+
+@pytest.mark.anyio
+async def test_generate_image_logs_redacted_authorization(service):
+    request = MagicMock()
+    request.workspace_id = 1
+    request.inputs.prompt = "A red sports car"
+    request.config.model = "gemini-3.1-flash-image"
+    request.config.aspect_ratio = "1:1"
+    request.config.brand_guidelines = False
+    request.config.resolution = "1024x1024"
+
+    service.mock_rest_client.post.return_value = Response(200, json={"id": 101})
+
+    with patch.object(service, "_poll_job_status", AsyncMock(return_value=True)):
+        with patch("src.workflows_executor.workflows_executor_service.logger") as mock_logger:
+            await service.generate_image(
+                request, authorization="Bearer raw-sensitive-user-token"
+            )
+
+            # Verify raw token is never logged
+            for call_args in mock_logger.info.call_args_list:
+                args, _ = call_args
+                for arg in args:
+                    if "raw-sensitive-user-token" in str(arg):
+                        pytest.fail("Found raw secret token in logger arguments")
+
+            # The actual outgoing request must still have the real token
+            service.mock_rest_client.post.assert_called_once()
+            _, kwargs = service.mock_rest_client.post.call_args
+            assert kwargs["headers"]["Authorization"] == "Bearer raw-sensitive-user-token"

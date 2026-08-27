@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi import status as Status
 
 from src.auth.auth_guard import RoleChecker, get_current_user
+from src.common.rate_limiter import rate_limit_heavy
 from src.galleries.dto.gallery_response_dto import MediaItemResponse
 from src.users.user_model import UserModel, UserRoleEnum
 from src.videos.dto.concatenate_videos_dto import ConcatenateVideosDto
@@ -36,7 +37,7 @@ router = APIRouter(
 )
 
 
-@router.post("/generate-videos")
+@router.post("/generate-videos", dependencies=[Depends(rate_limit_heavy)])
 async def generate_videos(
     video_request: CreateVeoDto,
     request: Request,
@@ -78,6 +79,7 @@ async def generate_videos(
     "/concatenate",
     response_model=MediaItemResponse,
     summary="Concatenate multiple videos",
+    dependencies=[Depends(rate_limit_heavy)],
 )
 async def concatenate_videos(
     concat_request: ConcatenateVideosDto,

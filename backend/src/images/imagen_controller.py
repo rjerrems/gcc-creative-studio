@@ -27,6 +27,11 @@ from fastapi import status as Status
 
 from src.auth.auth_guard import RoleChecker, get_current_user
 from src.common.base_dto import AspectRatioEnum
+from src.common.rate_limiter import rate_limit_ai
+from src.common.upload_utils import (
+    MAX_IMAGE_SIZE_BYTES,
+    read_upload_file_with_limit,
+)
 from src.galleries.dto.gallery_response_dto import MediaItemResponse
 from src.images.dto.create_imagen_dto import CreateImagenDto
 from src.images.dto.upscale_imagen_dto import UpscaleImagenDto
@@ -53,7 +58,7 @@ router = APIRouter(
 )
 
 
-@router.post("/generate-images")
+@router.post("/generate-images", dependencies=[Depends(rate_limit_ai)])
 async def generate_images(
     image_request: CreateImagenDto,
     request: Request,
@@ -91,7 +96,7 @@ async def generate_images(
         ) from e
 
 
-@router.post("/generate-images-for-vto")
+@router.post("/generate-images-for-vto", dependencies=[Depends(rate_limit_ai)])
 async def generate_images_vto(
     image_request: VtoDto,
     request: Request,
@@ -129,7 +134,11 @@ async def generate_images_vto(
         ) from e
 
 
-@router.post("/upload-upscale", response_model=MediaItemResponse)
+@router.post(
+    "/upload-upscale",
+    response_model=MediaItemResponse,
+    dependencies=[Depends(rate_limit_ai)],
+)
 async def upload_upscale(
     request: Request,
     file: UploadFile | None = File(None),
@@ -157,7 +166,14 @@ async def upload_upscale(
     file_bytes = None
     filename = None
     if file:
-        file_bytes = await file.read()
+        file_bytes = await read_upload_file_with_limit(
+            file, max_bytes=MAX_IMAGE_SIZE_BYTES
+        )
+        if not file_bytes:
+            raise HTTPException(
+                status_code=Status.HTTP_400_BAD_REQUEST,
+                detail="Cannot upload an empty file for upscaling.",
+            )
         filename = file.filename
     await workspace_auth.authorize(workspace_id=workspace_id, user=current_user)
 
@@ -182,7 +198,7 @@ async def upload_upscale(
     )
 
 
-@router.post("/upscale-image")
+@router.post("/upscale-image", dependencies=[Depends(rate_limit_ai)])
 async def upscale_image(
     image_request: UpscaleImagenDto,
     service: ImagenService = Depends(),

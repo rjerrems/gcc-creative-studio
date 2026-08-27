@@ -16,7 +16,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic.alias_generators import to_camel
 
 
@@ -28,15 +28,57 @@ class Clip(BaseModel):
 
     asset_id: str
     url: str
-    start_time: float
-    duration: float
-    offset: float
-    track_index: int
+    start_time: float = Field(
+        default=0.0,
+        ge=0.0,
+        description="Start time on timeline in seconds (>= 0.0)",
+    )
+    duration: float = Field(
+        ...,
+        gt=0.0,
+        le=300.0,
+        description="Clip duration in seconds (0.0 < duration <= 300.0)",
+    )
+    offset: float = Field(
+        default=0.0,
+        ge=0.0,
+        description="Asset trim offset in seconds (>= 0.0)",
+    )
+    track_index: int = Field(
+        default=0,
+        ge=0,
+        description="Track layer index (>= 0)",
+    )
     type: Literal["video", "audio"]
 
 
 class TimelineRequest(BaseModel):
-    clips: list[Clip]
+    clips: list[Clip] = Field(
+        ...,
+        min_length=1,
+        max_length=50,
+        description="List of clips in timeline (1 to 50 clips)",
+    )
     output_format: str = "mp4"
-    width: int | None = 1920
-    height: int | None = 1080
+    width: int | None = Field(
+        default=1920,
+        ge=128,
+        le=3840,
+        description="Output video width in pixels (128 to 3840)",
+    )
+    height: int | None = Field(
+        default=1080,
+        ge=128,
+        le=2160,
+        description="Output video height in pixels (128 to 2160)",
+    )
+
+    @model_validator(mode="after")
+    def validate_total_timeline_duration(self) -> "TimelineRequest":
+        if self.clips:
+            total_duration = max(c.start_time + c.duration for c in self.clips)
+            if total_duration > 600.0:
+                raise ValueError(
+                    f"Total timeline duration ({total_duration:.2f}s) cannot exceed 600.0 seconds (10 minutes)."
+                )
+        return self

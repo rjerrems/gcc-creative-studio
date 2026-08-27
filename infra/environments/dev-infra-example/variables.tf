@@ -98,13 +98,13 @@ variable "fe_build_substitutions" {
 variable "frontend_secrets" {
   type        = list(string)
   description = "A list of secret names required by the frontend build."
-  default = []
+  default     = []
 }
 
 variable "backend_secrets" {
   type        = list(string)
   description = "A list of secret names required by the backend build."
-  default = []
+  default     = []
 }
 
 variable "backend_runtime_secrets" {
@@ -122,6 +122,37 @@ variable "apis_to_enable" {
     "iam.googleapis.com",              # Required for IAM management
     "cloudbuild.googleapis.com",       # Required for Cloud Build
     "artifactregistry.googleapis.com", # Required for Artifact Registry
-    "run.googleapis.com"               # Required for Cloud Run
+    "run.googleapis.com",              # Required for Cloud Run
+    "iap.googleapis.com"               # Required for Identity-Aware Proxy
   ]
+}
+
+variable "backend_iap_enabled" {
+  type        = bool
+  description = "Enable direct IAP on the backend Cloud Run service."
+  default     = true
+}
+
+variable "backend_iap_accessors" {
+  type        = list(string)
+  description = "List of IAM principals (users, groups, domains) granted roles/iap.httpsResourceAccessor."
+  default     = ["domain:theiconic.com.au"]
+}
+
+variable "backend_authorized_invokers" {
+  type        = list(string)
+  description = "List of corporate identities granted roles/run.invoker."
+  default     = ["group:engineering@theiconic.com.au"]
+}
+
+variable "backend_authorized_users" {
+  type        = list(string)
+  description = "List of corporate identities granted roles/run.invoker and IAP access (alias for backend_authorized_invokers)."
+  default     = []
+}
+
+variable "backend_ingress" {
+  type        = string
+  description = "Ingress settings for the backend Cloud Run service."
+  default     = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
 }

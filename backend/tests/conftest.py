@@ -91,6 +91,18 @@ def fixture_mock_creator():
     )
 
 
+@pytest.fixture(name="mock_workflows_user")
+def fixture_mock_workflows_user():
+    """Provides a mock workflows service user."""
+    return UserModel(
+        id=4,
+        email="workflows@example.com",
+        roles=[UserRoleEnum.WORKFLOWS],
+        name="Workflows Service User",
+        picture="http://example.com/workflows.jpg",
+    )
+
+
 # --- Database Fixtures ---
 
 
@@ -138,3 +150,30 @@ def fixture_admin_client(mock_admin, db_session_mock):
 def fixture_creator_client(mock_creator, db_session_mock):
     """Provides a TestClient authenticated as a CREATOR."""
     yield from _create_api_client(mock_creator, db_session_mock)
+
+
+@pytest.fixture(name="workflows_client")
+def fixture_workflows_client(mock_workflows_user, db_session_mock):
+    """Provides a TestClient authenticated as a WORKFLOWS service user."""
+    yield from _create_api_client(mock_workflows_user, db_session_mock)
+
+
+@pytest.fixture(name="unauthenticated_client")
+def fixture_unauthenticated_client(db_session_mock):
+    """Provides a TestClient where get_current_user is NOT overridden.
+
+    Any request to endpoints protected by auth dependencies will trigger
+    FastAPI's OAuth2PasswordBearer / get_current_user check, returning
+    HTTP 401 Unauthorized if no valid Authorization header is supplied.
+    """
+    async def override_get_db():
+        yield db_session_mock
+
+    # Explicitly ensure get_current_user is not in dependency_overrides
+    app.dependency_overrides.pop(get_current_user, None)
+    app.dependency_overrides[get_db] = override_get_db
+
+    with TestClient(app) as client:
+        yield client
+
+    app.dependency_overrides.clear()

@@ -85,20 +85,38 @@ class GcsService:
         Returns:
             The blob content as bytes, or None on failure.
 
+        Raises:
+            ValueError: If the bucket name in gcs_uri does not match self.bucket_name.
+
         """
         if not gcs_uri.startswith("gs://"):
             logger.error("Invalid GCS URI provided: %s", gcs_uri)
             return None
 
+        raw_path = gcs_uri.replace("gs://", "", 1)
+        if "/" not in raw_path:
+            logger.error("Invalid GCS URI provided: %s", gcs_uri)
+            return None
+
+        bucket_name, blob_name = raw_path.split("/", 1)
+        if bucket_name != self.bucket_name:
+            logger.error(
+                "Unauthorized GCS bucket '%s'. Expected '%s'.",
+                bucket_name,
+                self.bucket_name,
+            )
+            raise ValueError(
+                f"Unauthorized GCS bucket '{bucket_name}'. Expected '{self.bucket_name}'."
+            )
+
         try:
-            bucket_name, blob_name = gcs_uri.replace("gs://", "").split("/", 1)
             bucket = self.client.bucket(bucket_name)
             blob = bucket.blob(blob_name)
             return blob.download_as_bytes()
         except exceptions.NotFound:
             logger.error("Blob '%s' not found.", gcs_uri)
             return None
-        except (ValueError, exceptions.GoogleAPIError) as e:
+        except exceptions.GoogleAPIError as e:
             logger.error("Failed to download bytes from '%s': %s", gcs_uri, e)
             return None
 
@@ -108,22 +126,43 @@ class GcsService:
         Args:
             gcs_uri: The full GCS URI (e.g., "gs://bucket-name/path/to/blob").
 
+        Raises:
+            ValueError: If the bucket name in gcs_uri does not match self.bucket_name.
+
         """
         if not gcs_uri.startswith("gs://"):
             logger.error("Invalid GCS URI provided: %s", gcs_uri)
-            return
+            return iter(())
 
-        try:
-            bucket_name, blob_name = gcs_uri.replace("gs://", "").split("/", 1)
-            bucket = self.client.bucket(bucket_name)
-            blob = bucket.blob(blob_name)
+        raw_path = gcs_uri.replace("gs://", "", 1)
+        if "/" not in raw_path:
+            logger.error("Invalid GCS URI provided: %s", gcs_uri)
+            return iter(())
 
-            with blob.open("rb") as f:
-                while chunk := f.read(8192):
-                    yield chunk
-        except Exception as e:
-            logger.error("Failed to stream from '%s': %s", gcs_uri, e)
-            raise e
+        bucket_name, blob_name = raw_path.split("/", 1)
+        if bucket_name != self.bucket_name:
+            logger.error(
+                "Unauthorized GCS bucket '%s'. Expected '%s'.",
+                bucket_name,
+                self.bucket_name,
+            )
+            raise ValueError(
+                f"Unauthorized GCS bucket '{bucket_name}'. Expected '{self.bucket_name}'."
+            )
+
+        def _stream():
+            try:
+                bucket = self.client.bucket(bucket_name)
+                blob = bucket.blob(blob_name)
+
+                with blob.open("rb") as f:
+                    while chunk := f.read(8192):
+                        yield chunk
+            except Exception as e:
+                logger.error("Failed to stream from '%s': %s", gcs_uri, e)
+                raise e
+
+        return _stream()
 
     def upload_file_to_gcs(
         self,

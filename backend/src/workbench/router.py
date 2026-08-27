@@ -17,16 +17,24 @@
 import logging
 import shutil
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
+from src.auth.auth_guard import RoleChecker
+from src.common.rate_limiter import rate_limit_heavy
+from src.users.user_model import UserRoleEnum
 from src.workbench.schemas import TimelineRequest
 from src.workbench.service import WorkbenchService
+
+user_only = Depends(
+    RoleChecker(allowed_roles=[UserRoleEnum.USER, UserRoleEnum.ADMIN])
+)
 
 router = APIRouter(
     prefix="/api/workbench",
     tags=["workbench"],
+    dependencies=[user_only],
 )
 
 logger = logging.getLogger(__name__)
@@ -40,12 +48,19 @@ def cleanup_temp_dir(path: str):
         logger.error("Failed to cleanup temp dir %s: %s", path, e)
 
 
-@router.post("/render")
+@router.post("/render", dependencies=[Depends(rate_limit_heavy)])
 async def render_timeline(
     request: TimelineRequest,
     service: WorkbenchService = Depends(),
 ):
-    video_path, temp_dir = await service.render_timeline(request)
+    try:
+        video_path, temp_dir = await service.render_timeline(request)
+    except (ValueError, RuntimeError) as e:
+        logger.error("Invalid timeline render request: %s", e)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e),
+        )
 
     return FileResponse(
         video_path,

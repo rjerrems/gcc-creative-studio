@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import asyncio
+import inspect
 
 from fastapi import (
     APIRouter,
@@ -28,6 +29,11 @@ from fastapi import (
 from src.auth.auth_guard import RoleChecker, get_current_user
 from src.common.base_dto import AspectRatioEnum
 from src.common.dto.pagination_response_dto import PaginationResponseDto
+from src.common.upload_utils import (
+    MAX_IMAGE_SIZE_BYTES,
+    MAX_VIDEO_SIZE_BYTES,
+    read_upload_file_with_limit,
+)
 from src.source_assets.dto.source_asset_response_dto import (
     SourceAssetResponseDto,
 )
@@ -80,7 +86,12 @@ async def upload_source_asset(
         user=current_user,
     )
 
-    contents = await file.read()
+    is_video = bool(
+        (file.content_type and "video" in file.content_type.lower())
+        or (assetType == AssetTypeEnum.GENERIC_VIDEO)
+    )
+    max_bytes = MAX_VIDEO_SIZE_BYTES if is_video else MAX_IMAGE_SIZE_BYTES
+    contents = await read_upload_file_with_limit(file, max_bytes=max_bytes)
     return await service.upload_asset(
         user=current_user,
         file_bytes=contents,
@@ -104,6 +115,12 @@ async def convert_image_to_png(
     """Accepts any image file, converts it to PNG, and returns the binary data.
     Used for pre-processing unsupported formats before cropping on the frontend.
     """
+    await read_upload_file_with_limit(file, max_bytes=MAX_IMAGE_SIZE_BYTES)
+    seek_func = getattr(file, "seek", None)
+    if seek_func:
+        res = seek_func(0)
+        if inspect.isawaitable(res):
+            await res
     png_contents = await service.convert_to_png(file=file)
     return Response(content=png_contents, media_type="image/png")
 

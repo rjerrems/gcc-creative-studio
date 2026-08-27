@@ -1,0 +1,3 @@
+ya29\.[0-9A-Za-z_-]+
+AIza[0-9A-Za-z_-]{35}
+backend/tests/.*

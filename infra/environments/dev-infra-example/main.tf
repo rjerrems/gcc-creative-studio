@@ -63,5 +63,11 @@ module "creative_studio_platform" {
   backend_secrets        = var.backend_secrets
   fe_build_substitutions = var.fe_build_substitutions
 
-  depends_on = [ google_project_service.apis ]
+  backend_iap_enabled         = var.backend_iap_enabled
+  backend_iap_accessors       = var.backend_iap_accessors
+  backend_authorized_invokers = var.backend_authorized_invokers
+  backend_authorized_users    = var.backend_authorized_users
+  backend_ingress             = var.backend_ingress
+
+  depends_on = [google_project_service.apis]
 }

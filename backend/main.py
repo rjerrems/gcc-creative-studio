@@ -11,6 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+# ruff: noqa: E402
 
 # --- Setup Logging Globally First ---
 from src.config.logger_config import setup_logging
@@ -25,11 +26,11 @@ from src.common import events  # noqa: F401
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from os import getenv
-
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.responses import Response
 
 from src.admin.admin_controller import router as admin_router
 from src.audios.audio_controller import router as audio_router
@@ -60,35 +61,58 @@ from src.workflows_executor.workflows_executor_controller import (
 from src.workspaces.workspace_controller import router as workspace_router
 
 
-def configure_cors(app):
-    """Configures CORS middleware based on the environment."""
-    raw_env = config_service.ENVIRONMENT
-    environment = (
-        raw_env.strip() if raw_env and raw_env.strip() else "development"
-    ).lower()
-    allowed_origins = []
-
-    if environment == "production":
-        frontend_url = getenv("FRONTEND_URL")
-        if not frontend_url:
-            raise ValueError(
-                "FRONTEND_URL environment variable not set in production"
-            )
-        allowed_origins.append(frontend_url)
-    elif environment in ["development", "test", "local"]:
-        allowed_origins.append("*")  # Allow all origins in development
-    else:
-        raise ValueError(
-            f"Invalid ENVIRONMENT: {environment}. Must be 'production', 'development' or 'local'",
-        )
+def configure_cors(app: FastAPI) -> None:
+    """Configures CORS middleware based on ConfigService."""
+    allowed_origins = config_service.CORS_ORIGINS_LIST
+    logger.info(f"Configuring CORS with allowed origins: {allowed_origins}")
 
     app.add_middleware(
         CORSMiddleware,
         allow_origins=allowed_origins,
-        allow_credentials=environment == "production",
-        allow_methods=["*"],
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
         allow_headers=["*"],
     )
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    """Middleware injecting enterprise browser security headers on all responses."""
+
+    async def dispatch(
+        self, request: Request, call_next: RequestResponseEndpoint
+    ) -> Response:
+        try:
+            response = await call_next(request)
+        except Exception:
+            response = JSONResponse(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                content={"detail": "An internal server error occurred."},
+            )
+
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' https:; "
+            "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self';"
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Permissions-Policy"] = (
+            "camera=(), microphone=(), geolocation=()"
+        )
+
+        raw_env = (config_service.ENVIRONMENT or "").strip().lower()
+        is_production = raw_env == "production"
+        is_https = (
+            request.url.scheme == "https"
+            or request.headers.get("x-forwarded-proto", "").strip().lower() == "https"
+        )
+        if is_production or is_https:
+            response.headers["Strict-Transport-Security"] = (
+                "max-age=31536000; includeSubDomains"
+            )
+
+        return response
 
 
 @asynccontextmanager
@@ -168,6 +192,7 @@ def version():
 
 
 configure_cors(app)
+app.add_middleware(SecurityHeadersMiddleware)
 
 app.include_router(imagen_router)
 app.include_router(admin_router)

@@ -149,6 +149,14 @@ class WorkflowsExecutorService:
 
             await asyncio.sleep(poll_interval)
 
+    @staticmethod
+    def _sanitize_headers(headers: dict[str, str]) -> dict[str, str]:
+        """Sanitizes HTTP headers by redacting sensitive values like Authorization."""
+        return {
+            k: ("[REDACTED]" if k.lower() == "authorization" else v)
+            for k, v in headers.items()
+        }
+
     async def _resolve_media_to_parts(
         self,
         inputs,
@@ -228,7 +236,6 @@ class WorkflowsExecutorService:
         request: GenerateTextRequest,
         authorization: str | None = None,
     ):
-        logger.info("authorization: %s", authorization)
         generate_content_config = types.GenerateContentConfig(
             temperature=request.config.temperature,
             top_p=0.95,
@@ -312,7 +319,10 @@ class WorkflowsExecutorService:
         headers = {"Authorization": authorization} if authorization else {}
 
         logger.info(
-            f"Call backend with url: {url}, body: {body}, headers: {headers}"
+            "Call backend with url: %s, body: %s, headers: %s",
+            url,
+            body,
+            self._sanitize_headers(headers),
         )
 
         response = await self.rest_client.post(url, json=body, headers=headers)
@@ -362,7 +372,10 @@ class WorkflowsExecutorService:
         headers = {"Authorization": authorization} if authorization else {}
 
         logger.info(
-            f"Call backend with url: {url}, body: {body}, headers: {headers}"
+            "Call backend with url: %s, body: %s, headers: %s",
+            url,
+            body,
+            self._sanitize_headers(headers),
         )
 
         response = await self.rest_client.post(url, json=body, headers=headers)
@@ -437,7 +450,10 @@ class WorkflowsExecutorService:
         headers = {"Authorization": authorization} if authorization else {}
 
         logger.info(
-            f"Call backend with url: {url}, body: {body}, headers: {headers}"
+            "Call backend with url: %s, body: %s, headers: %s",
+            url,
+            body,
+            self._sanitize_headers(headers),
         )
 
         response = await self.rest_client.post(url, json=body, headers=headers)
@@ -530,7 +546,10 @@ class WorkflowsExecutorService:
         headers = {"Authorization": authorization} if authorization else {}
 
         logger.info(
-            f"Call backend with url: {url}, body: {body}, headers: {headers}"
+            "Call backend with url: %s, body: %s, headers: %s",
+            url,
+            body,
+            self._sanitize_headers(headers),
         )
 
         response = await self.rest_client.post(url, json=body, headers=headers)
@@ -579,7 +598,10 @@ class WorkflowsExecutorService:
         headers = {"Authorization": authorization} if authorization else {}
 
         logger.info(
-            f"Call backend with url: {url}, body: {body}, headers: {headers}"
+            "Call backend with url: %s, body: %s, headers: %s",
+            url,
+            body,
+            self._sanitize_headers(headers),
         )
 
         # Note: Audio generation is synchronous in the current controller/service implementation

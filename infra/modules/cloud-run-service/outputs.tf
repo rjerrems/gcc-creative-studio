@@ -31,3 +31,18 @@ output "location" {
   description = "The location of the Cloud Run service."
   value       = google_cloud_run_v2_service.this.location
 }
+
+output "run_sa_email" {
+  description = "The email of the Cloud Run runtime service account."
+  value       = google_service_account.run_sa.email
+}
+
+output "service_account_email" {
+  description = "The email of the Cloud Run runtime service account (alias for run_sa_email)."
+  value       = google_service_account.run_sa.email
+}
+
+output "iap_enabled" {
+  description = "Whether direct IAP is enabled on the Cloud Run service."
+  value       = var.iap_enabled
+}

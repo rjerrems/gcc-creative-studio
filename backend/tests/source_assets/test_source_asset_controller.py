@@ -17,7 +17,7 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from src.auth.auth_guard import get_current_user
@@ -263,3 +263,128 @@ def test_get_source_asset_not_found(client, mock_service):
     mock_service.get_asset_by_id.return_value = None
     response = client.get("/api/source_assets/999")
     assert response.status_code == 404
+
+
+def test_upload_source_asset_oversized_image_rejected_413(client):
+    """Verifies that an image upload exceeding 25MB is rejected with HTTP 413."""
+    oversized_data = b"x" * (26 * 1024 * 1024)
+    files = {"file": ("large.png", oversized_data, "image/png")}
+    data = {"workspaceId": "1"}
+
+    response = client.post("/api/source_assets/upload", files=files, data=data)
+    assert response.status_code == 413
+    assert "File size exceeds maximum allowable limit" in response.json()["detail"]
+
+
+def test_upload_source_asset_zero_byte_file_rejected_400(client):
+    """Verifies that a zero-byte file upload is rejected with HTTP 400."""
+    files = {"file": ("empty.png", b"", "image/png")}
+    data = {"workspaceId": "1"}
+
+    response = client.post("/api/source_assets/upload", files=files, data=data)
+    assert response.status_code == 400
+    assert "Cannot upload an empty file" in response.json()["detail"]
+
+
+def test_convert_to_png_oversized_rejected_413(client):
+    """Verifies that an image for conversion exceeding 25MB is rejected with HTTP 413."""
+    oversized_data = b"x" * (26 * 1024 * 1024)
+    files = {"file": ("large.jpg", oversized_data, "image/jpeg")}
+
+    response = client.post("/api/source_assets/convert-to-png", files=files)
+    assert response.status_code == 413
+    assert "File size exceeds maximum allowable limit" in response.json()["detail"]
+
+
+def test_convert_to_png_zero_byte_rejected_400(client):
+    """Verifies that a zero-byte file for conversion is rejected with HTTP 400."""
+    files = {"file": ("empty.jpg", b"", "image/jpeg")}
+
+    response = client.post("/api/source_assets/convert-to-png", files=files)
+    assert response.status_code == 400
+    assert "Cannot upload an empty file" in response.json()["detail"]
+
+
+def test_upload_source_asset_oversized_video_rejected_413(client):
+    """Verifies that a video upload exceeding 100MB is rejected with HTTP 413."""
+    oversized_video = b"v" * (101 * 1024 * 1024)
+    files = {"file": ("large.mp4", oversized_video, "video/mp4")}
+    data = {"workspaceId": "1", "assetType": "generic_video"}
+
+    response = client.post("/api/source_assets/upload", files=files, data=data)
+    assert response.status_code == 413
+    assert "File size exceeds maximum allowable limit" in response.json()["detail"]
+
+
+@pytest.mark.anyio
+async def test_convert_to_png_decompression_bomb_rejected():
+    """Verifies that an image exceeding 40MP raises HTTP 400 in SourceAssetService."""
+    import io
+    from PIL import Image as PILImage
+    from fastapi import UploadFile
+
+    img = PILImage.new("RGB", (7000, 7000), color="blue")
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG")
+    buf.seek(0)
+
+    upload_file = UploadFile(file=buf, filename="bomb.jpg")
+    service = SourceAssetService(gcs_service=MagicMock())
+
+    with pytest.raises(HTTPException) as exc_info:
+        await service.convert_to_png(upload_file)
+
+    assert exc_info.value.status_code == 400
+    assert "exceeds" in exc_info.value.detail.lower()
+
+
+@pytest.mark.anyio
+async def test_convert_to_png_empty_file_rejected():
+    """Verifies that an empty file raises HTTP 400 and is not masked as 500."""
+    import io
+    from fastapi import UploadFile
+
+    upload_file = UploadFile(file=io.BytesIO(b""), filename="empty.jpg")
+    service = SourceAssetService(gcs_service=MagicMock())
+
+    with pytest.raises(HTTPException) as exc_info:
+        await service.convert_to_png(upload_file)
+
+    assert exc_info.value.status_code == 400
+    assert "empty file" in exc_info.value.detail.lower()
+
+
+@pytest.mark.anyio
+async def test_upload_asset_decompression_bomb_rejected(mock_user):
+    """Verifies that an image exceeding decompression limits raises HTTP 400 in upload_asset."""
+    import io
+    from PIL import Image as PILImage
+
+    img = PILImage.new("RGB", (7000, 7000), color="blue")
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG")
+    bomb_bytes = buf.getvalue()
+
+    repo = MagicMock()
+    repo.find_by_hash = AsyncMock(return_value=None)
+    service = SourceAssetService(
+        gcs_service=MagicMock(),
+        repo=repo,
+        user_repo=MagicMock(),
+        iam_signer=MagicMock(),
+        imagen_service=MagicMock(),
+        tags_repo=MagicMock(),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await service.upload_asset(
+            user=mock_user,
+            file_bytes=bomb_bytes,
+            filename="bomb.jpg",
+            workspace_id=1,
+            mime_type="image/jpeg",
+        )
+
+    assert exc_info.value.status_code == 400
+    assert "decompression bomb" in exc_info.value.detail.lower()
+
