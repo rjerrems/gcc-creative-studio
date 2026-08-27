@@ -65,9 +65,11 @@ def test_download_bytes_from_gcs_success(gcs_service):
     mock_bucket.blob.return_value = mock_blob
     gcs_service.client.bucket.return_value = mock_bucket
 
-    res = gcs_service.download_bytes_from_gcs("gs://another-bucket/file.txt")
+    valid_uri = f"gs://{gcs_service.bucket_name}/file.txt"
+    res = gcs_service.download_bytes_from_gcs(valid_uri)
 
     assert res == b"somebytes"
+    gcs_service.client.bucket.assert_called_with(gcs_service.bucket_name)
     mock_bucket.blob.assert_called_once_with("file.txt")
 
 
@@ -84,8 +86,39 @@ def test_download_bytes_from_gcs_not_found(gcs_service):
     mock_bucket.blob.return_value = mock_blob
     gcs_service.client.bucket.return_value = mock_bucket
 
-    res = gcs_service.download_bytes_from_gcs("gs://bucket/file.txt")
+    res = gcs_service.download_bytes_from_gcs(f"gs://{gcs_service.bucket_name}/file.txt")
     assert res is None
+
+
+def test_download_bytes_from_gcs_unauthorized_bucket(gcs_service):
+    with pytest.raises(ValueError, match="Unauthorized GCS bucket"):
+        gcs_service.download_bytes_from_gcs("gs://unauthorized-bucket/file.txt")
+
+
+def test_download_stream_from_gcs_success(gcs_service):
+    mock_blob = MagicMock()
+    mock_file = MagicMock()
+    mock_file.read.side_effect = [b"chunk1", b"chunk2", b""]
+    mock_blob.open.return_value.__enter__.return_value = mock_file
+
+    mock_bucket = MagicMock()
+    mock_bucket.blob.return_value = mock_blob
+    gcs_service.client.bucket.return_value = mock_bucket
+
+    chunks = list(gcs_service.download_stream_from_gcs("gs://test-bucket/file.txt"))
+    assert chunks == [b"chunk1", b"chunk2"]
+    gcs_service.client.bucket.assert_called_with("test-bucket")
+    mock_bucket.blob.assert_called_once_with("file.txt")
+
+
+def test_download_stream_from_gcs_unauthorized_bucket(gcs_service):
+    with pytest.raises(ValueError, match="Unauthorized GCS bucket"):
+        list(gcs_service.download_stream_from_gcs("gs://unauthorized-bucket/file.txt"))
+
+
+def test_download_stream_from_gcs_invalid_uri(gcs_service):
+    chunks = list(gcs_service.download_stream_from_gcs("http://example.com"))
+    assert chunks == []
 
 
 def test_upload_file_to_gcs_success(gcs_service):

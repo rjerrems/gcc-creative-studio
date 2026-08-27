@@ -20,6 +20,7 @@ import mimetypes
 import os
 import shutil
 import uuid
+import warnings
 
 from fastapi import Depends, HTTPException, UploadFile, status
 from PIL import Image as PILImage
@@ -33,6 +34,12 @@ from src.common.base_dto import (
 from src.common.dto.pagination_response_dto import PaginationResponseDto
 from src.common.media_utils import generate_thumbnail, get_video_dimensions
 from src.common.storage_service import GcsService
+from src.common.upload_utils import (
+    MAX_IMAGE_PIXELS,
+    MAX_IMAGE_SIZE_BYTES,
+    read_upload_file_with_limit,
+)
+
 from src.images.dto.upscale_imagen_dto import UpscaleImagenDto
 from src.images.imagen_service import ImagenService
 from src.source_assets.dto.source_asset_response_dto import (
@@ -53,6 +60,8 @@ from src.users.repository.user_repository import UserRepository
 from src.users.user_model import UserModel, UserRoleEnum
 
 logger = logging.getLogger(__name__)
+
+PILImage.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 
 
 class SourceAssetService:
@@ -108,8 +117,24 @@ class SourceAssetService:
 
         # For images without a provided ratio, we deduce it.
         else:
-            pil_image = PILImage.open(io.BytesIO(contents))
-            width, height = pil_image.size
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", PILImage.DecompressionBombWarning)
+                try:
+                    pil_image = PILImage.open(io.BytesIO(contents))
+                    if pil_image.width * pil_image.height > MAX_IMAGE_PIXELS:
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="Image pixel count exceeds maximum allowable limit (decompression bomb detected).",
+                        )
+                    width, height = pil_image.size
+                except (
+                    PILImage.DecompressionBombError,
+                    PILImage.DecompressionBombWarning,
+                ) as e:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Image pixel count exceeds maximum allowable limit (decompression bomb detected).",
+                    ) from e
 
         if height == 0:
             raise HTTPException(
@@ -293,7 +318,23 @@ class SourceAssetService:
                 )
 
                 # Convert image to PNG for standardization before storing.
-                pil_image = PILImage.open(io.BytesIO(contents))
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", PILImage.DecompressionBombWarning)
+                    try:
+                        pil_image = PILImage.open(io.BytesIO(contents))
+                        if pil_image.width * pil_image.height > MAX_IMAGE_PIXELS:
+                            raise HTTPException(
+                                status_code=status.HTTP_400_BAD_REQUEST,
+                                detail="Image pixel count exceeds maximum allowable limit (decompression bomb detected).",
+                            )
+                    except (
+                        PILImage.DecompressionBombError,
+                        PILImage.DecompressionBombWarning,
+                    ) as e:
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail="Image pixel count exceeds maximum allowable limit (decompression bomb detected).",
+                        ) from e
                 png_contents: bytes
 
                 if pil_image.format != "PNG":
@@ -390,6 +431,17 @@ class SourceAssetService:
             if not final_gcs_uri:
                 raise Exception("Failed to process and upload asset.")
 
+        except (
+            PILImage.DecompressionBombError,
+            PILImage.DecompressionBombWarning,
+        ) as e:
+            logger.warning(
+                f"Decompression bomb detected during asset upload: {e}"
+            )
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Image pixel count exceeds maximum allowable limit (decompression bomb detected).",
+            ) from e
         except HTTPException:
             raise
         except Exception as e:
@@ -437,18 +489,6 @@ class SourceAssetService:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Only administrators can set a non-private scope.",
             )
-        original_asset = SourceAssetModel(
-            workspace_id=workspace_id,
-            user_id=user.id,
-            aspect_ratio=final_aspect_ratio,
-            gcs_uri=original_gcs_uri or final_gcs_uri,
-            thumbnail_gcs_uri=thumbnail_gcs_uri,
-            original_filename=filename or "untitled",
-            mime_type=mime_type,
-            file_hash=file_hash,
-            scope=final_scope,
-            asset_type=final_asset_type,
-        )
 
         new_asset = SourceAssetModel(
             workspace_id=workspace_id,
@@ -471,26 +511,45 @@ class SourceAssetService:
     async def convert_to_png(self, file: UploadFile) -> bytes:
         """Converts an uploaded image file to PNG format in memory."""
         try:
-            contents = await file.read()
+            contents = await read_upload_file_with_limit(
+                file, max_bytes=MAX_IMAGE_SIZE_BYTES
+            )
             if not contents:
                 raise HTTPException(
                     status.HTTP_400_BAD_REQUEST,
                     "Cannot convert an empty file.",
                 )
 
-            pil_image = PILImage.open(io.BytesIO(contents))
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", PILImage.DecompressionBombWarning)
+                pil_image = PILImage.open(io.BytesIO(contents))
+                if pil_image.width * pil_image.height > MAX_IMAGE_PIXELS:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Image pixel count exceeds safe decompression limit (40MP).",
+                    )
 
-            # Convert to a standard color mode to handle various formats
-            # (e.g., GIFs with palettes, CMYK) gracefully, preserving transparency.
-            if pil_image.mode not in ["RGB", "RGBA"]:
-                pil_image = pil_image.convert(
-                    "RGBA" if "A" in pil_image.getbands() else "RGB",
-                )
+                # Convert to a standard color mode to handle various formats
+                # (e.g., GIFs with palettes, CMYK) gracefully, preserving transparency.
+                if pil_image.mode not in ["RGB", "RGBA"]:
+                    pil_image = pil_image.convert(
+                        "RGBA" if "A" in pil_image.getbands() else "RGB",
+                    )
 
-            # Save the converted image to an in-memory buffer
-            with io.BytesIO() as output:
-                pil_image.save(output, format="PNG")
-                return output.getvalue()
+                # Save the converted image to an in-memory buffer
+                with io.BytesIO() as output:
+                    pil_image.save(output, format="PNG")
+                    return output.getvalue()
+        except HTTPException:
+            raise
+        except (
+            PILImage.DecompressionBombError,
+            PILImage.DecompressionBombWarning,
+        ) as e:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Image exceeds maximum allowable pixel limit: {e}",
+            )
         except Exception as e:
             logger.error(f"Failed to convert image to PNG: {e}", exc_info=True)
             raise HTTPException(

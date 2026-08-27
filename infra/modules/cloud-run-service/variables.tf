@@ -103,12 +103,12 @@ variable "source_repository_id" {
 }
 
 variable "cpu" {
-  type = string
+  type    = string
   default = "2000m"
 }
 
 variable "memory" {
-  type = string
+  type    = string
   default = "2048Mi"
 }
 
@@ -129,3 +129,41 @@ variable "db_secret_id" {
 }
 variable "db_name" { type = string }
 variable "db_user" { type = string }
+
+variable "iap_enabled" {
+  type        = bool
+  description = "Enable direct Identity-Aware Proxy (IAP) on Cloud Run service."
+  default     = false
+}
+
+variable "iap_accessors" {
+  type        = list(string)
+  description = "List of IAM principals (users, groups, domains) granted roles/iap.httpsResourceAccessor."
+  default     = []
+}
+
+variable "authorized_invokers" {
+  type        = list(string)
+  description = "List of corporate IAM principals (users, groups, service accounts) granted roles/run.invoker."
+  default     = []
+  validation {
+    condition     = !contains(var.authorized_invokers, "allUsers") && !contains(var.authorized_invokers, "allAuthenticatedUsers")
+    error_message = "Public access ('allUsers' or 'allAuthenticatedUsers') is strictly prohibited on Cloud Run invoker bindings."
+  }
+}
+
+variable "authorized_users" {
+  type        = list(string)
+  description = "List of corporate IAM principals (users, groups) granted roles/run.invoker and IAP access."
+  default     = []
+  validation {
+    condition     = !contains(var.authorized_users, "allUsers") && !contains(var.authorized_users, "allAuthenticatedUsers")
+    error_message = "Public access ('allUsers' or 'allAuthenticatedUsers') is strictly prohibited on Cloud Run invoker bindings."
+  }
+}
+
+variable "ingress" {
+  type        = string
+  description = "Ingress settings for the Cloud Run service ('INGRESS_TRAFFIC_ALL', 'INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER', or 'INGRESS_TRAFFIC_INTERNAL_ONLY')."
+  default     = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
+}

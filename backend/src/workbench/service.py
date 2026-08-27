@@ -17,19 +17,37 @@
 import asyncio
 import logging
 import os
+import posixpath
 import shutil
 import subprocess
 import tempfile
-import urllib.request
+import urllib.parse
 from urllib.parse import urlparse
 
+import httpx
 from fastapi import Depends
 from google.cloud import storage
 
 from src.common.storage_service import GcsService
+from src.config.config_service import config_service
 from src.workbench.schemas import TimelineRequest
 
 logger = logging.getLogger(__name__)
+
+# Security and resource limits for media downloads
+MAX_ASSET_DOWNLOAD_BYTES = 250 * 1024 * 1024  # 250 MB max per asset
+DOWNLOAD_TIMEOUT_SECONDS = 30.0
+DOWNLOAD_CONNECT_TIMEOUT_SECONDS = 10.0
+
+FORBIDDEN_HOSTS = {
+    "169.254.169.254",
+    "metadata.google.internal",
+    "metadata",
+    "127.0.0.1",
+    "localhost",
+    "::1",
+    "0.0.0.0",
+}
 
 
 class WorkbenchService:
@@ -277,20 +295,208 @@ class WorkbenchService:
 
         return json.loads(process.stdout.decode())
 
-    async def _download_asset(self, url: str, dest: str):
-        if not url:
-            raise ValueError("Empty URL")
+    def _validate_media_url(self, url: str) -> tuple[str, str, str]:
+        """Validates that a media URL targets an authorized GCS location within GENMEDIA_BUCKET.
 
-        if url.startswith("gs://"):
-            await asyncio.to_thread(self._download_gcs_blob, url, dest)
-        elif url.startswith("http"):
-            await asyncio.to_thread(urllib.request.urlretrieve, url, dest)
-        elif url.startswith("blob:"):
+        Args:
+            url: The media URL to validate.
+
+        Returns:
+            tuple: (scheme, bucket_name, blob_name)
+
+        Raises:
+            ValueError: If the URL is empty, unsupported, targets an untrusted host,
+                        attempts path traversal, or does not target GENMEDIA_BUCKET.
+        """
+        if not url or not url.strip():
+            raise ValueError("Unauthorized media URL or storage location: Empty URL")
+
+        if "\x00" in url or "%00" in url.lower():
             raise ValueError(
-                "Cannot render local blob URLs. Please upload assets to Cloud first.",
+                "Unauthorized media URL or storage location: Null byte injection detected.",
             )
+
+        if url.startswith("blob:"):
+            raise ValueError(
+                "Unauthorized media URL or storage location: Cannot render local blob URLs. Please upload assets to Cloud first.",
+            )
+
+        parsed = urlparse(url.strip())
+        scheme = parsed.scheme.lower()
+
+        if scheme not in ("gs", "https"):
+            raise ValueError(
+                f"Unauthorized media URL or storage location: Unsupported scheme '{scheme}'. Only 'gs' and 'https' are permitted.",
+            )
+
+        if parsed.username or parsed.password:
+            raise ValueError(
+                "Unauthorized media URL or storage location: Credentials in URL are forbidden.",
+            )
+
+        hostname = (parsed.hostname or "").lower()
+
+        # Disallow metadata, loopback, and local hostnames
+        if hostname in FORBIDDEN_HOSTS or hostname.endswith(".internal"):
+            raise ValueError(
+                f"Unauthorized media URL or storage location: Access to '{hostname}' is forbidden.",
+            )
+
+        allowed_bucket = (config_service.GENMEDIA_BUCKET or "").strip()
+        if not allowed_bucket:
+            raise ValueError(
+                "Unauthorized media URL or storage location: GENMEDIA_BUCKET is not configured.",
+            )
+
+        if scheme == "gs":
+            bucket_name = parsed.netloc
+            if bucket_name != allowed_bucket:
+                raise ValueError(
+                    f"Unauthorized media URL or storage location: GCS bucket '{bucket_name}' does not match allowed bucket '{allowed_bucket}'.",
+                )
+
+            blob_path = parsed.path.lstrip("/")
+            if not blob_path:
+                raise ValueError(
+                    "Unauthorized media URL or storage location: Missing blob path in GCS URI.",
+                )
+
+            # Path traversal protection
+            norm_blob = posixpath.normpath(urllib.parse.unquote(blob_path))
+            if (
+                norm_blob.startswith("..")
+                or norm_blob.startswith("/")
+                or "/../" in norm_blob
+                or norm_blob == "."
+            ):
+                raise ValueError(
+                    "Unauthorized media URL or storage location: Path traversal detected in blob path.",
+                )
+
+            return ("gs", bucket_name, norm_blob)
+
+        # scheme == "https"
+        if parsed.port is not None and parsed.port != 443:
+            raise ValueError(
+                f"Unauthorized media URL or storage location: Non-standard HTTPS port '{parsed.port}' is forbidden.",
+            )
+
+        unquoted_path = urllib.parse.unquote(parsed.path)
+        norm_path = posixpath.normpath(unquoted_path)
+
+        # Check Path-Style GCS URL: https://storage.googleapis.com/{bucket}/{blob}
+        if hostname == "storage.googleapis.com":
+            expected_prefix = f"/{allowed_bucket}/"
+            if norm_path == f"/{allowed_bucket}" or not norm_path.startswith(expected_prefix):
+                raise ValueError(
+                    f"Unauthorized media URL or storage location: HTTPS path must start with '{expected_prefix}', got '{norm_path}'.",
+                )
+
+            blob_path = norm_path[len(expected_prefix):]
+            if not blob_path or blob_path == "/":
+                raise ValueError(
+                    "Unauthorized media URL or storage location: Missing object path in HTTPS URL.",
+                )
+
+            return ("https", allowed_bucket, blob_path)
+
+        # Check Virtual-Hosted-Style GCS URL: https://{bucket}.storage.googleapis.com/{blob}
+        if hostname == f"{allowed_bucket.lower()}.storage.googleapis.com":
+            blob_path = norm_path.lstrip("/")
+            if blob_path.startswith(f"{allowed_bucket}/"):
+                blob_path = blob_path[len(f"{allowed_bucket}/"):].lstrip("/")
+
+            if not blob_path or blob_path == ".":
+                raise ValueError(
+                    "Unauthorized media URL or storage location: Missing object path in HTTPS URL.",
+                )
+
+            if (
+                blob_path.startswith("..")
+                or blob_path.startswith("/")
+                or "/../" in blob_path
+                or norm_path == "."
+            ):
+                raise ValueError(
+                    "Unauthorized media URL or storage location: Path traversal detected in blob path.",
+                )
+
+            return ("https", allowed_bucket, blob_path)
+
+        raise ValueError(
+            f"Unauthorized media URL or storage location: Untrusted host '{hostname}'. Only 'storage.googleapis.com' or '{allowed_bucket}.storage.googleapis.com' are allowed.",
+        )
+
+    async def _download_https_asset(self, url: str, dest: str):
+        """Downloads an asset over HTTPS using strict security controls:
+        - No redirects followed (follow_redirects=False)
+        - Strict connect (10s) and total (30s) timeouts
+        - Hard file size cap (250 MB)
+        """
+        timeout = httpx.Timeout(
+            DOWNLOAD_TIMEOUT_SECONDS,
+            connect=DOWNLOAD_CONNECT_TIMEOUT_SECONDS,
+        )
+
+        try:
+            async with httpx.AsyncClient(
+                follow_redirects=False,
+                timeout=timeout,
+            ) as client:
+                async with client.stream("GET", url) as response:
+                    if response.status_code != 200:
+                        raise RuntimeError(
+                            f"Failed to download asset from storage: HTTP {response.status_code}",
+                        )
+
+                    # Validate Content-Length header if provided
+                    content_length = response.headers.get("content-length")
+                    if content_length:
+                        try:
+                            if int(content_length) > MAX_ASSET_DOWNLOAD_BYTES:
+                                raise ValueError(
+                                    f"Asset exceeds maximum allowed file size of {MAX_ASSET_DOWNLOAD_BYTES} bytes (exceeds maximum permitted size: {content_length})",
+                                )
+                        except (ValueError, TypeError) as val_err:
+                            if "exceeds" in str(val_err):
+                                raise val_err
+
+                    # Stream download and verify cumulative byte count
+                    downloaded_bytes = 0
+                    with open(dest, "wb") as out_file:
+                        async for chunk in response.aiter_bytes(chunk_size=65536):
+                            downloaded_bytes += len(chunk)
+                            if downloaded_bytes > MAX_ASSET_DOWNLOAD_BYTES:
+                                raise ValueError(
+                                    f"Asset exceeds maximum allowed file size of {MAX_ASSET_DOWNLOAD_BYTES} bytes (exceeds maximum permitted size)",
+                                )
+                            out_file.write(chunk)
+
+        except Exception as e:
+            # Clean up partially downloaded destination file if it exists
+            if os.path.exists(dest):
+                try:
+                    os.remove(dest)
+                except OSError:
+                    pass
+            logger.error("HTTPS asset download failed for URL %s: %s", url, e)
+            raise e
+
+    async def _download_asset(self, url: str, dest: str):
+        """Validates and downloads a media asset to the destination file.
+        Accepts only gs:// and verified GCS https:// URLs targeting GENMEDIA_BUCKET.
+        """
+        scheme, bucket_name, blob_name = self._validate_media_url(url)
+
+        if scheme == "gs":
+            gcs_uri = f"gs://{bucket_name}/{blob_name}"
+            await asyncio.to_thread(self._download_gcs_blob, gcs_uri, dest)
+        elif scheme == "https":
+            await self._download_https_asset(url, dest)
         else:
-            raise ValueError(f"Unsupported URL scheme: {url}")
+            raise ValueError(
+                f"Unauthorized media URL or storage location: Unsupported scheme '{scheme}'",
+            )
 
     def _download_gcs_blob(self, gcs_uri: str, dest: str):
         try:

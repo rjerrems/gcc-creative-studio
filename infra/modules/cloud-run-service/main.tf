@@ -24,6 +24,15 @@ resource "google_service_account" "trigger_sa" {
 }
 
 # --- Core Resources ---
+data "google_project" "project" {
+  project_id = var.gcp_project_id
+}
+
+locals {
+  effective_iap_accessors = distinct(concat(var.iap_accessors, var.authorized_invokers, var.authorized_users))
+  effective_invokers      = distinct(concat(var.authorized_invokers, var.authorized_users))
+}
+
 resource "google_artifact_registry_repository" "repo" {
   location      = var.gcp_region
   repository_id = "${var.resource_prefix}-${var.environment}-repo"
@@ -32,10 +41,12 @@ resource "google_artifact_registry_repository" "repo" {
 }
 
 resource "google_cloud_run_v2_service" "this" {
-  name             = var.service_name
-  location         = var.gcp_region
-  custom_audiences = var.custom_audiences
+  name                = var.service_name
+  location            = var.gcp_region
+  ingress             = var.ingress
+  custom_audiences    = var.custom_audiences
   deletion_protection = false
+  iap_enabled         = var.iap_enabled
 
   template {
     service_account = google_service_account.run_sa.email
@@ -55,19 +66,19 @@ resource "google_cloud_run_v2_service" "this" {
       }
 
       env {
-        name = "INSTANCE_CONNECTION_NAME"
+        name  = "INSTANCE_CONNECTION_NAME"
         value = var.cloud_sql_connection_name
       }
       env {
-        name = "DB_HOST"
+        name  = "DB_HOST"
         value = "/cloudsql/${var.cloud_sql_connection_name}"
       }
       env {
-        name = "DB_NAME"
+        name  = "DB_NAME"
         value = var.db_name
       }
       env {
-        name = "DB_USER"
+        name  = "DB_USER"
         value = var.db_user
       }
 
@@ -75,7 +86,7 @@ resource "google_cloud_run_v2_service" "this" {
         name = "DB_PASS"
         value_source {
           secret_key_ref {
-            secret = var.db_secret_id
+            secret  = var.db_secret_id
             version = "latest"
           }
         }
@@ -110,7 +121,7 @@ resource "google_cloud_run_v2_service" "this" {
       }
 
       volume_mounts {
-        name = "cloudsql"
+        name       = "cloudsql"
         mount_path = "/cloudsql"
       }
     }
@@ -130,7 +141,7 @@ resource "google_cloudbuild_trigger" "this" {
   location        = var.gcp_region
   service_account = google_service_account.trigger_sa.id
   filename        = var.cloudbuild_yaml_path
-  substitutions   = merge(var.build_substitutions, {
+  substitutions = merge(var.build_substitutions, {
     _REPO_NAME = google_artifact_registry_repository.repo.name
   })
 
@@ -177,11 +188,7 @@ resource "google_project_iam_member" "aiplatform_user_binding" {
   member  = "serviceAccount:${google_service_account.run_sa.email}"
 }
 
-resource "google_project_iam_member" "storage_object_admin_binding" {
-  project = var.gcp_project_id
-  role    = "roles/storage.objectAdmin"
-  member  = "serviceAccount:${google_service_account.run_sa.email}"
-}
+# Removed project-level roles/storage.objectAdmin binding (Feature F17)
 
 resource "google_project_iam_member" "firestore_developer_binding" {
   project = var.gcp_project_id
@@ -198,7 +205,7 @@ resource "google_project_iam_member" "sa_token_creator_binding" {
 resource "google_secret_manager_secret_iam_member" "db_password_access" {
   secret_id = var.db_secret_id
   role      = "roles/secretmanager.secretAccessor"
-  member  = "serviceAccount:${google_service_account.run_sa.email}"
+  member    = "serviceAccount:${google_service_account.run_sa.email}"
 }
 
 # This is required for the Cloud Run instance to talk to the Cloud SQL Auth Proxy
@@ -224,4 +231,32 @@ resource "google_service_account_iam_member" "run_sa_act_as_self" {
   service_account_id = google_service_account.run_sa.name
   role               = "roles/iam.serviceAccountUser"
   member             = "serviceAccount:${google_service_account.run_sa.email}"
+}
+
+# --- IAP & Invoker IAM Bindings ---
+resource "google_cloud_run_v2_service_iam_member" "iap_service_agent_invoker" {
+  count    = var.iap_enabled ? 1 : 0
+  project  = var.gcp_project_id
+  location = var.gcp_region
+  name     = google_cloud_run_v2_service.this.name
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:service-${data.google_project.project.number}@gcp-sa-iap.iam.gserviceaccount.com"
+}
+
+resource "google_iap_web_cloud_run_service_iam_member" "iap_accessor" {
+  for_each               = var.iap_enabled ? toset(local.effective_iap_accessors) : toset([])
+  project                = var.gcp_project_id
+  location               = var.gcp_region
+  cloud_run_service_name = google_cloud_run_v2_service.this.name
+  role                   = "roles/iap.httpsResourceAccessor"
+  member                 = each.value
+}
+
+resource "google_cloud_run_v2_service_iam_member" "authorized_invokers" {
+  for_each = toset(local.effective_invokers)
+  project  = var.gcp_project_id
+  location = var.gcp_region
+  name     = google_cloud_run_v2_service.this.name
+  role     = "roles/run.invoker"
+  member   = each.value
 }

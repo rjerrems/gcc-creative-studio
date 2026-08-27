@@ -4,7 +4,7 @@ environment    = "development"
 
 # --- Service Names ---
 backend_service_name  = "cstudio-backend-dev"
-frontend_service_name = "cstudio-frontend-dev" # This is the Cloud Run service name
+frontend_service_name = "cstudio-frontend-dev"  # This is the Cloud Run service name
 firebase_site_id      = "YOUR_FIREBASE_SITE_ID" # (Optional) Custom Firebase Hosting Site ID, defaults to the gcp_project_id
 
 # --- GitHub Repo Details ---
@@ -23,14 +23,14 @@ be_env_vars = {
     LOG_LEVEL = "INFO"
   }
   development = {
-    ENVIRONMENT  = "development"
-    GOOGLE_TOKEN_AUDIENCE = "YOUR_OAUTH_WEB_CLIENT_ID_HERE"
-    IDENTITY_PLATFORM_ALLOWED_ORGS = "" # If empty then any org is allowed
+    ENVIRONMENT                    = "development"
+    GOOGLE_TOKEN_AUDIENCE          = "YOUR_OAUTH_WEB_CLIENT_ID_HERE"
+    IDENTITY_PLATFORM_ALLOWED_ORGS = "theiconic.com.au"
   }
   production = {
-    ENVIRONMENT  = "production"
-    GOOGLE_TOKEN_AUDIENCE = "YOUR_OAUTH_WEB_CLIENT_ID_HERE"
-    IDENTITY_PLATFORM_ALLOWED_ORGS = "" # If empty then any org is allowed
+    ENVIRONMENT                    = "production"
+    GOOGLE_TOKEN_AUDIENCE          = "YOUR_OAUTH_WEB_CLIENT_ID_HERE"
+    IDENTITY_PLATFORM_ALLOWED_ORGS = "theiconic.com.au"
   }
 }
 
@@ -39,14 +39,14 @@ fe_build_substitutions = {
 }
 
 frontend_secrets = [
-  "FIREBASE_API_KEY",          # Your Firebase Web API Key
-  "FIREBASE_AUTH_DOMAIN",      # Your Firebase Auth Domain (e.g., project-id.firebaseapp.com)
-  "FIREBASE_PROJECT_ID",       # Your Firebase Project ID
-  "FIREBASE_STORAGE_BUCKET",   # Your Firebase Storage Bucket (e.g., project-id.appspot.com)
+  "FIREBASE_API_KEY",             # Your Firebase Web API Key
+  "FIREBASE_AUTH_DOMAIN",         # Your Firebase Auth Domain (e.g., project-id.firebaseapp.com)
+  "FIREBASE_PROJECT_ID",          # Your Firebase Project ID
+  "FIREBASE_STORAGE_BUCKET",      # Your Firebase Storage Bucket (e.g., project-id.appspot.com)
   "FIREBASE_MESSAGING_SENDER_ID", # Your Firebase Cloud Messaging Sender ID
-  "FIREBASE_APP_ID",           # Your Firebase Web App ID
-  "FIREBASE_MEASUREMENT_ID",   # Your Google Analytics Measurement ID
-  "GOOGLE_CLIENT_ID",          # Your Google OAuth 2.0 Client ID for web
+  "FIREBASE_APP_ID",              # Your Firebase Web App ID
+  "FIREBASE_MEASUREMENT_ID",      # Your Google Analytics Measurement ID
+  "GOOGLE_CLIENT_ID",             # Your Google OAuth 2.0 Client ID for web
 ]
 
 backend_secrets = [
@@ -71,4 +71,10 @@ apis_to_enable = [
   "firestore.googleapis.com",
   "texttospeech.googleapis.com",
   "workflows.googleapis.com",
+  "iap.googleapis.com",
 ]
+
+backend_iap_enabled         = true
+backend_iap_accessors       = ["domain:theiconic.com.au"]
+backend_authorized_invokers = ["group:engineering@theiconic.com.au"]
+backend_ingress             = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"

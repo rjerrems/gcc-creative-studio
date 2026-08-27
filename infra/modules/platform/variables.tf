@@ -23,6 +23,12 @@ variable "firebase_site_id" {
   default     = ""
 }
 
+variable "frontend_url" {
+  type        = string
+  description = "The specific frontend URL allowed for CORS on the storage bucket and backend."
+  default     = ""
+}
+
 # Backend specific variables
 variable "backend_service_name" { type = string }
 variable "backend_custom_audiences" { type = list(string) }
@@ -51,22 +57,22 @@ variable "github_repo_name" { type = string }
 variable "github_branch_name" { type = string }
 
 variable "be_cpu" {
-  type = string
+  type    = string
   default = "2000m"
 }
 
 variable "be_memory" {
-  type = string
+  type    = string
   default = "2048Mi"
 }
 
 variable "fe_cpu" {
-  type = string
+  type    = string
   default = "2000m"
 }
 
 variable "fe_memory" {
-  type = string
+  type    = string
   default = "2048Mi"
 }
 
@@ -86,4 +92,40 @@ variable "backend_runtime_secrets" {
   type        = map(string)
   description = "Secrets to mount in the backend container at runtime."
   default     = {}
+}
+
+variable "cloud_run_sa_email" {
+  type        = string
+  description = "Optional override for the Cloud Run service account email. If empty, wired directly from module.backend_service.run_sa_email."
+  default     = ""
+}
+
+variable "backend_iap_enabled" {
+  type        = bool
+  description = "Enable direct IAP on the backend Cloud Run service."
+  default     = false
+}
+
+variable "backend_iap_accessors" {
+  type        = list(string)
+  description = "List of IAM principals (users, groups, domains) granted roles/iap.httpsResourceAccessor."
+  default     = []
+}
+
+variable "backend_authorized_invokers" {
+  type        = list(string)
+  description = "List of corporate identities granted roles/run.invoker."
+  default     = []
+}
+
+variable "backend_authorized_users" {
+  type        = list(string)
+  description = "List of corporate identities granted roles/run.invoker and IAP access (alias for backend_authorized_invokers)."
+  default     = []
+}
+
+variable "backend_ingress" {
+  type        = string
+  description = "Ingress settings for the backend Cloud Run service."
+  default     = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
 }

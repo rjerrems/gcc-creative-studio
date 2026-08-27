@@ -17,11 +17,12 @@
 import asyncio
 import logging
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from firebase_admin import auth
 
 # --- Google Auth for Identity Platform ---
+from google.auth.exceptions import GoogleAuthError
 from google.auth.transport import requests as google_auth_requests
 from google.oauth2 import id_token
 
@@ -42,6 +43,7 @@ logger = logging.getLogger(__name__)
 
 
 async def get_current_user(
+    request: Request = None,
     token: str = Depends(oauth2_scheme),
     user_service: UserService = Depends(UserService),
 ) -> UserModel:
@@ -54,6 +56,7 @@ async def get_current_user(
     4. If the user is new, creates their document ("Just-In-Time Provisioning").
     5. Returns a Pydantic model with the user's data.
     """
+    email: str | None = None
     try:
         decoded_token = {}
         if config_service.ENVIRONMENT == "local":
@@ -89,16 +92,41 @@ async def get_current_user(
                 ),
             )
 
-        # If ALLOWED_ORGS is configured, check the user's organization.
+        # Determine user domain from 'hd' claim or email address
+        email_domain = email.split("@")[-1].lower() if "@" in email else ""
+        token_domain = (token_info_hd.lower() if token_info_hd else None) or email_domain
+
+        # Fail-closed domain restriction for deployed environments
+        if config_service.ENVIRONMENT != "local" and not config_service.ALLOWED_ORGS:
+            logger.error(
+                "[get_current_user] Fail-closed: ALLOWED_ORGS is empty in deployed environment '%s'",
+                config_service.ENVIRONMENT,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Enterprise domain allowlist is not configured; access denied.",
+            )
+
+        # Verify organization allowlist if configured
         if config_service.ALLOWED_ORGS:
-            if (
-                not token_info_hd
-                or token_info_hd not in config_service.ALLOWED_ORGS
-            ):
+            allowed = False
+            if token_info_hd and token_info_hd.lower() in config_service.ALLOWED_ORGS:
+                allowed = True
+            if email_domain and email_domain in config_service.ALLOWED_ORGS:
+                if not token_info_hd or token_info_hd.lower() in config_service.ALLOWED_ORGS:
+                    allowed = True
+
+            if not allowed:
+                logger.warning(
+                    "[get_current_user] Domain restriction rejected user %s (hd=%s, domain=%s)",
+                    email,
+                    token_info_hd,
+                    token_domain,
+                )
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail=(
-                        f"User from '{token_info_hd}' is not part of an "
+                        f"User from '{token_domain}' is not part of an "
                         "allowed organization."
                     ),
                 )
@@ -125,28 +153,29 @@ async def get_current_user(
                     user_doc.id, {"picture": picture}
                 )
 
+        if request is not None and hasattr(request, "state"):
+            request.state.user = user_doc
+
         return user_doc
 
-    except auth.ExpiredIdTokenError as exc:
+    except (
+        auth.ExpiredIdTokenError,
+        auth.InvalidIdTokenError,
+        ValueError,
+        GoogleAuthError,
+    ) as exc:
         logger.error(
-            "[get_current_user - auth.ExpiredIdTokenError] for %s", email
+            "[get_current_user - Token verification failed] for %s: %s",
+            email or "unverified_token",
+            exc,
         )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication token has expired.",
+            detail="Invalid or expired authentication token.",
+            headers={"WWW-Authenticate": "Bearer"},
         ) from exc
-    except auth.InvalidIdTokenError as e:
-        logger.error(
-            "[get_current_user - auth.InvalidIdTokenError] for %s: %s",
-            email,
-            e,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Invalid authentication token: {e}",
-        ) from e
     except HTTPException as e:
-        logger.error("[get_current_user - Exception]: %s", e)
+        logger.error("[get_current_user - HTTPException]: %s", e)
         raise e
     except Exception as e:
         logger.error("[get_current_user - Exception]: %s", e)
@@ -168,8 +197,15 @@ class RoleChecker:
     def __init__(self, allowed_roles: list[UserRoleEnum]):
         self.allowed_roles = allowed_roles
 
-    def __call__(self, user: UserModel = Depends(get_current_user)):
+    def __call__(
+        self,
+        request: Request = None,
+        user: UserModel = Depends(get_current_user),
+    ):
         """Checks the user's roles against the allowed roles."""
+        if request is not None and hasattr(request, "state"):
+            request.state.user = user
+
         is_authorized = any(role in self.allowed_roles for role in user.roles)
 
         if not is_authorized:
@@ -180,3 +216,5 @@ class RoleChecker:
                     "action."
                 ),
             )
+        return user
+

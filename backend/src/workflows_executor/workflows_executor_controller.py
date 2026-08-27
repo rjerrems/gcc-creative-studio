@@ -16,6 +16,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header
 
+from src.auth.auth_guard import RoleChecker
+from src.common.rate_limiter import rate_limit_ai, rate_limit_heavy
+from src.users.user_model import UserRoleEnum
 from src.workflows_executor.dto.workflows_executor_dto import (
     EditImageRequest,
     GenerateAudioRequest,
@@ -32,10 +35,21 @@ router = APIRouter(
     prefix="/api/workflows-executor",
     tags=["Workflows Executor"],
     responses={404: {"description": "Not found"}},
+    dependencies=[
+        Depends(
+            RoleChecker(
+                allowed_roles=[
+                    UserRoleEnum.USER,
+                    UserRoleEnum.WORKFLOWS,
+                    UserRoleEnum.ADMIN,
+                ]
+            )
+        )
+    ],
 )
 
 
-@router.post("/generate_text")
+@router.post("/generate_text", dependencies=[Depends(rate_limit_ai)])
 async def generate_text(
     request: GenerateTextRequest,
     authorization: Annotated[str | None, Header()] = None,
@@ -44,7 +58,7 @@ async def generate_text(
     return await service.generate_text(request, authorization)
 
 
-@router.post("/generate_image")
+@router.post("/generate_image", dependencies=[Depends(rate_limit_ai)])
 async def generate_image(
     request: GenerateImageRequest,
     authorization: Annotated[str | None, Header()] = None,
@@ -53,7 +67,7 @@ async def generate_image(
     return await service.generate_image(request, authorization)
 
 
-@router.post("/edit_image")
+@router.post("/edit_image", dependencies=[Depends(rate_limit_ai)])
 async def edit_image(
     request: EditImageRequest,
     authorization: Annotated[str | None, Header()] = None,
@@ -62,7 +76,7 @@ async def edit_image(
     return await service.edit_image(request, authorization)
 
 
-@router.post("/generate_video")
+@router.post("/generate_video", dependencies=[Depends(rate_limit_heavy)])
 async def generate_video(
     request: GenerateVideoRequest,
     authorization: Annotated[str | None, Header()] = None,
@@ -71,7 +85,7 @@ async def generate_video(
     return await service.generate_video(request, authorization)
 
 
-@router.post("/virtual_try_on")
+@router.post("/virtual_try_on", dependencies=[Depends(rate_limit_ai)])
 async def virtual_try_on(
     request: VirtualTryOnRequest,
     authorization: Annotated[str | None, Header()] = None,
@@ -80,7 +94,7 @@ async def virtual_try_on(
     return await service.virtual_try_on(request, authorization)
 
 
-@router.post("/generate_audio")
+@router.post("/generate_audio", dependencies=[Depends(rate_limit_ai)])
 async def generate_audio(
     request: GenerateAudioRequest,
     authorization: Annotated[str | None, Header()] = None,

@@ -12,12 +12,50 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 from typing import Any
 
 import google.auth
 from google.auth.exceptions import DefaultCredentialsError
 from pydantic import Field, computed_field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def parse_cors_origins(raw: Any, frontend_url: str = "") -> list[str]:
+    """Parses CORS origins from JSON array string, comma-delimited string, or list.
+
+    Trims whitespace, filters empty elements, and falls back to frontend_url if empty.
+    """
+    origins: list[str] = []
+    if isinstance(raw, list):
+        origins = [str(item).strip() for item in raw if str(item).strip()]
+    elif raw and str(raw).strip():
+        trimmed = str(raw).strip()
+        if trimmed.startswith("["):
+            try:
+                parsed = json.loads(trimmed)
+                if isinstance(parsed, list):
+                    origins = [
+                        str(item).strip() for item in parsed if str(item).strip()
+                    ]
+                elif isinstance(parsed, str) and parsed.strip():
+                    origins = [parsed.strip()]
+            except Exception:
+                inner = (
+                    trimmed.lstrip("[").rstrip("]").replace('"', "").replace("'", "")
+                )
+                origins = [
+                    item.strip() for item in inner.split(",") if item.strip()
+                ]
+        else:
+            origins = [
+                item.strip() for item in trimmed.split(",") if item.strip()
+            ]
+
+    if not origins and frontend_url and str(frontend_url).strip():
+        origins = [str(frontend_url).strip()]
+
+    return origins
 
 
 class ConfigService(BaseSettings):
@@ -44,6 +82,7 @@ class ConfigService(BaseSettings):
     ENVIRONMENT: str = "development"
     FRONTEND_URL: str = "http://localhost:4200"
     BACKEND_URL: str = "http://localhost:8080"
+    CORS_ORIGINS: str | None = "http://localhost:4200, https://app.theiconic.com.au"
     LOG_LEVEL: str = "INFO"
     INIT_VERTEX: bool = True
 
@@ -101,6 +140,12 @@ class ConfigService(BaseSettings):
     )
     BACKEND_SERVICE_ACCOUNT_EMAIL: str = ""
 
+    # --- Rate Limiting & Spend Guardrails (F10) ---
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_DEFAULT_PER_MINUTE: int = 60
+    RATE_LIMIT_AI_PER_MINUTE: int = 15
+    RATE_LIMIT_HEAVY_PER_MINUTE: int = 5
+
     @model_validator(mode="before")
     @classmethod
     def get_default_project_id(cls, values: Any) -> Any:
@@ -122,6 +167,42 @@ class ConfigService(BaseSettings):
             return "development"
         return str(v).strip()
 
+    @field_validator("RATE_LIMIT_ENABLED", mode="before")
+    @classmethod
+    def validate_rate_limit_enabled(cls, v: Any) -> bool:
+        if isinstance(v, bool):
+            return v
+        if isinstance(v, str):
+            return v.strip().lower() in ("true", "1", "yes", "on", "t")
+        return bool(v) if v is not None else True
+
+    @field_validator("RATE_LIMIT_DEFAULT_PER_MINUTE", mode="before")
+    @classmethod
+    def validate_rate_limit_default(cls, v: Any) -> int:
+        try:
+            val = int(v)
+            return val if val > 0 else 60
+        except (ValueError, TypeError):
+            return 60
+
+    @field_validator("RATE_LIMIT_AI_PER_MINUTE", mode="before")
+    @classmethod
+    def validate_rate_limit_ai(cls, v: Any) -> int:
+        try:
+            val = int(v)
+            return val if val > 0 else 15
+        except (ValueError, TypeError):
+            return 15
+
+    @field_validator("RATE_LIMIT_HEAVY_PER_MINUTE", mode="before")
+    @classmethod
+    def validate_rate_limit_heavy(cls, v: Any) -> int:
+        try:
+            val = int(v)
+            return val if val > 0 else 5
+        except (ValueError, TypeError):
+            return 5
+
     # <<< FIX 2: New validator to handle dependent default values >>>
     @model_validator(mode="after")
     def set_dependent_defaults(self) -> "ConfigService":
@@ -137,14 +218,35 @@ class ConfigService(BaseSettings):
         if not self.GENMEDIA_BUCKET:
             self.GENMEDIA_BUCKET = f"{self.PROJECT_ID}-assets"
 
+        if self.ENVIRONMENT == "production":
+            if not self.ALLOWED_ORGS:
+                raise ValueError(
+                    "ALLOWED_ORGS_STR (IDENTITY_PLATFORM_ALLOWED_ORGS) must not be empty when ENVIRONMENT is 'production'."
+                )
+
+            origins = self.CORS_ORIGINS_LIST
+            if not origins:
+                raise ValueError(
+                    "CORS_ORIGINS or FRONTEND_URL must not be empty when ENVIRONMENT is 'production'."
+                )
+            if "*" in origins:
+                raise ValueError(
+                    "Wildcard CORS origin '*' is disallowed in production."
+                )
+
         return self
+
+    @computed_field
+    @property
+    def CORS_ORIGINS_LIST(self) -> list[str]:
+        return parse_cors_origins(self.CORS_ORIGINS, self.FRONTEND_URL)
 
     # This computed field cleanly separates the raw string from the processed set.
     @computed_field
     @property
     def ALLOWED_ORGS(self) -> set[str]:
         return set(
-            org.strip()
+            org.strip().lower()
             for org in self.ALLOWED_ORGS_STR.split(",")
             if org.strip()
         )
